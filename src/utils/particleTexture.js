@@ -29,3 +29,14 @@ export function getParticleTexture() {
   cached = texture;
   return texture;
 }
+
+/**
+ * Dispose the shared radial particle texture and clear the module cache so
+ * subsequent mounts recreate a fresh GPU texture cleanly.
+ */
+export function disposeParticleTexture() {
+  if (cached) {
+    cached.dispose();
+    cached = null;
+  }
+}

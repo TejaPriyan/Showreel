@@ -18,6 +18,7 @@ jobs:
       - run: npm ci --ignore-scripts
         env:
           PUPPETEER_SKIP_DOWNLOAD: 'true'
+      - run: npm test
       - run: npm run build
       - uses: actions/upload-pages-artifact@v3
         with:

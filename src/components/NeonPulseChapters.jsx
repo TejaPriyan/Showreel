@@ -1,4 +1,5 @@
-import React, { forwardRef, useImperativeHandle, useRef } from 'react';
+import React, { forwardRef, useImperativeHandle, useMemo, useRef } from 'react';
+import { createNeonLayout } from '../utils/neonLayout.js';
 
 // ---------------------------------------------------------------------------
 // NEON PULSE — Cyberpunk Glitch Motion Design Chapters
@@ -53,11 +54,8 @@ const NeonPulseChapters = forwardRef(({
   const firstName = nameParts[0] || 'TEJA';
   const lastName = nameParts.slice(1).join(' ') || 'PRIYAN';
 
-  // Matrix rain characters
-  const matrixChars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@#$%&*';
-  const dataStreams = Array.from({ length: 12 }, (_, i) =>
-    Array.from({ length: 18 }, () => matrixChars[Math.floor(Math.random() * matrixChars.length)]).join('')
-  );
+  // Memoize randomized stream, radar, and particle values so 60FPS ticks don't jitter
+  const { dataStreams, radarDots, burstParticles } = useMemo(() => createNeonLayout(), []);
 
   // Stats for radar dashboard
   const stats = [
@@ -84,9 +82,9 @@ const NeonPulseChapters = forwardRef(({
             <div
               key={i}
               className="np-matrix-col"
-              style={{ '--col-delay': `${i * 0.12}s`, '--col-speed': `${1.5 + Math.random() * 1.5}s` }}
+              style={{ '--col-delay': stream.delay, '--col-speed': stream.speed }}
             >
-              {stream}
+              {stream.text}
             </div>
           ))}
         </div>
@@ -159,12 +157,9 @@ const NeonPulseChapters = forwardRef(({
             <line x1="30" y1="150" x2="270" y2="150" className="np-radar-axis" />
             <line x1="150" y1="150" x2="260" y2="90" className="np-radar-sweep" />
             {/* Data points */}
-            {[0, 45, 90, 135, 180, 225, 270, 315].map((deg) => {
-              const r = 60 + Math.random() * 50;
-              const x = 150 + r * Math.cos((deg * Math.PI) / 180);
-              const y = 150 + r * Math.sin((deg * Math.PI) / 180);
-              return <circle key={deg} cx={x} cy={y} r="3" className="np-radar-dot" />;
-            })}
+            {radarDots.map((dot) => (
+              <circle key={dot.deg} cx={dot.cx} cy={dot.cy} r="3" className="np-radar-dot" />
+            ))}
           </svg>
         </div>
 
@@ -225,14 +220,14 @@ const NeonPulseChapters = forwardRef(({
             )}
           </div>
           {/* Particle dots */}
-          {Array.from({ length: 20 }, (_, i) => (
+          {burstParticles.map((p, i) => (
             <div
               key={i}
               className="np-particle"
               style={{
-                '--p-angle': `${i * 18}deg`,
-                '--p-dist': `${40 + Math.random() * 60}%`,
-                '--p-delay': `${i * 0.05}s`,
+                '--p-angle': p.angle,
+                '--p-dist': p.dist,
+                '--p-delay': p.delay,
               }}
             />
           ))}

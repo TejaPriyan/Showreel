@@ -1,5 +1,5 @@
 import puppeteer from 'puppeteer';
-import ffmpegPath from 'ffmpeg-static';
+import { resolveFfmpegBinary } from './ffmpegResolver.mjs';
 import { spawn } from 'node:child_process';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -27,6 +27,7 @@ async function main() {
   console.log(`Resolution : ${WIDTH}x${HEIGHT} (9:16 Vertical)`);
   console.log(`Duration   : ${DURATION_REAL} Seconds (Full 1x Speed)`);
   console.log(`Frame Rate : ${FPS} FPS (${TOTAL_FRAMES} frames total)`);
+  const ffmpegPath = await resolveFfmpegBinary();
   console.log(`FFmpeg Path: ${ffmpegPath}\n`);
 
   await rm(FRAMES_DIR, { recursive: true, force: true });
@@ -48,7 +49,11 @@ async function main() {
   const page = await browser.newPage();
   await page.setViewport({ width: WIDTH, height: HEIGHT, deviceScaleFactor: 1 });
 
-  const url = 'http://localhost:5173/?aspect=9:16&duration=10&speed=1&dock=hide';
+  const urlFlagIdx = process.argv.indexOf('--url');
+  const rawBaseUrl = urlFlagIdx !== -1 ? process.argv[urlFlagIdx + 1] : (process.env.SHOWREEL_URL || 'http://localhost:5173');
+  const url = rawBaseUrl.includes('?')
+    ? rawBaseUrl
+    : `${rawBaseUrl.replace(/\/$/, '')}/?aspect=9:16&duration=10&speed=1&dock=hide`;
   console.log(`2/4 Navigating to: ${url}`);
   await page.goto(url, { waitUntil: 'networkidle0' });
 

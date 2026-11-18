@@ -30,6 +30,7 @@
 import { spawn } from 'node:child_process';
 import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
+import { resolveFfmpegBinary } from './ffmpegResolver.mjs';
 
 function arg(name, fallback) {
   const i = process.argv.indexOf(`--${name}`);
@@ -63,49 +64,53 @@ async function main() {
   const browser = await puppeteer.launch({
     args: ['--use-gl=swiftshader', '--enable-webgl', '--ignore-gpu-blocklist', '--force-color-profile=srgb'],
   });
-  const page = await browser.newPage();
-  await page.setViewport({ width: WIDTH, height: HEIGHT, deviceScaleFactor: 1 });
+  try {
+    const page = await browser.newPage();
+    await page.setViewport({ width: WIDTH, height: HEIGHT, deviceScaleFactor: 1 });
 
-  // Installed BEFORE any page script runs, so Three.js's clock and GSAP's
-  // ticker both read our virtual time instead of the real wall clock.
-  await page.evaluateOnNewDocument(() => {
-    let virtualNow = 0;
-    const rafCallbacks = [];
-    window.__setVirtualTime = (t) => { virtualNow = t; };
-    window.__flushFrame = () => {
-      const due = rafCallbacks.splice(0, rafCallbacks.length);
-      due.forEach((cb) => cb(virtualNow));
-    };
-    window.requestAnimationFrame = (cb) => {
-      rafCallbacks.push(cb);
-      return rafCallbacks.length;
-    };
-    window.cancelAnimationFrame = () => {};
-    const perf = window.performance;
-    Object.defineProperty(perf, 'now', { value: () => virtualNow, configurable: true });
-  });
+    // Installed BEFORE any page script runs, so Three.js's clock and GSAP's
+    // ticker both read our virtual time instead of the real wall clock.
+    await page.evaluateOnNewDocument(() => {
+      let virtualNow = 0;
+      const rafCallbacks = [];
+      window.__setVirtualTime = (t) => { virtualNow = t; };
+      window.__flushFrame = () => {
+        const due = rafCallbacks.splice(0, rafCallbacks.length);
+        due.forEach((cb) => cb(virtualNow));
+      };
+      window.requestAnimationFrame = (cb) => {
+        rafCallbacks.push(cb);
+        return rafCallbacks.length;
+      };
+      window.cancelAnimationFrame = () => {};
+      const perf = window.performance;
+      Object.defineProperty(perf, 'now', { value: () => virtualNow, configurable: true });
+    });
 
-  await page.goto(URL, { waitUntil: 'networkidle0' });
-  // Let webfonts settle so the very first captured frame is correct.
-  await page.evaluate(() => document.fonts && document.fonts.ready);
+    await page.goto(URL, { waitUntil: 'networkidle0' });
+    // Let webfonts settle so the very first captured frame is correct.
+    await page.evaluate(() => document.fonts && document.fonts.ready);
 
-  const msPerFrame = 1000 / FPS;
-  for (let i = 0; i < TOTAL_FRAMES; i++) {
-    const t = i * msPerFrame;
-    // Two flushes: one to let the app register this frame's RAF callback
-    // chain, one to actually run it at the target virtual time.
-    await page.evaluate((time) => { window.__setVirtualTime(time); window.__flushFrame(); }, t);
-    await page.evaluate((time) => { window.__setVirtualTime(time); window.__flushFrame(); }, t);
-    const frameFile = path.join(FRAMES_DIR, `frame_${String(i).padStart(5, '0')}.png`);
-    await page.screenshot({ path: frameFile });
-    if (i % FPS === 0) console.log(`  captured t=${(t / 1000).toFixed(1)}s`);
+    const msPerFrame = 1000 / FPS;
+    for (let i = 0; i < TOTAL_FRAMES; i++) {
+      const t = i * msPerFrame;
+      // Two flushes: one to let the app register this frame's RAF callback
+      // chain, one to actually run it at the target virtual time.
+      await page.evaluate((time) => { window.__setVirtualTime(time); window.__flushFrame(); }, t);
+      await page.evaluate((time) => { window.__setVirtualTime(time); window.__flushFrame(); }, t);
+      const frameFile = path.join(FRAMES_DIR, `frame_${String(i).padStart(5, '0')}.png`);
+      await page.screenshot({ path: frameFile });
+      if (i % FPS === 0) console.log(`  captured t=${(t / 1000).toFixed(1)}s`);
+    }
+  } finally {
+    await browser.close();
   }
 
-  await browser.close();
-  console.log('Encoding with ffmpeg…');
+  const ffmpegBin = await resolveFfmpegBinary();
+  console.log(`Encoding with ffmpeg (${ffmpegBin})…`);
 
   await mkdir(path.dirname(OUT), { recursive: true });
-  await run('ffmpeg', [
+  await run(ffmpegBin, [
     '-y',
     '-framerate', String(FPS),
     '-i', path.join(FRAMES_DIR, 'frame_%05d.png'),

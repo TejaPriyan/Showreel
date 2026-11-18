@@ -1,9 +1,16 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
+import {
+  selectRecorderMimeType,
+  getExportExtension,
+  computeExportProgress,
+  isTimelineExportComplete,
+} from '../utils/exportHelpers.js';
 import { THEMES, ASPECT_RATIOS, DURATION_OPTIONS, TEMPLATES, DEFAULT_PHOTO } from '../config.js';
 import { audioEngine } from '../utils/audioEngine.js';
 
 export default function StudioDock({
   timeline,
+  getActiveTimeline,
   currentTime,
   totalDuration = 30,
   isPlaying,
@@ -38,7 +45,36 @@ export default function StudioDock({
   const [isDockMinimized, setIsDockMinimized] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
+  const [exportStatus, setExportStatus] = useState(null);
   const fileInputRef = useRef(null);
+  const exportIntervalRef = useRef(null);
+  const recorderRef = useRef(null);
+  const exportStreamRef = useRef(null);
+  const prevMutedRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (exportIntervalRef.current) {
+        clearInterval(exportIntervalRef.current);
+        exportIntervalRef.current = null;
+      }
+      if (recorderRef.current && recorderRef.current.state === 'recording') {
+        try {
+          recorderRef.current.stop();
+        } catch {
+          // ignore cleanup stop errors
+        }
+      }
+      if (exportStreamRef.current) {
+        exportStreamRef.current.getTracks().forEach((t) => t.stop());
+        exportStreamRef.current = null;
+      }
+      if (prevMutedRef.current !== null) {
+        audioEngine.setMuted(prevMutedRef.current);
+        prevMutedRef.current = null;
+      }
+    };
+  }, []);
 
   // Form states for customizer
   const [editLine1, setEditLine1] = useState(nameLines[0] || 'TEJA');
@@ -108,75 +144,174 @@ export default function StudioDock({
     onThemeChange(customTheme);
   };
 
-  // Instant in-browser 60FPS video recording and export
+  // Instant in-browser 60FPS WebGL + Web Audio recording and export
   const handleExportVideo = async () => {
     if (isExporting) return;
-    try {
-      setIsExporting(true);
-      setExportProgress(0);
-      audioEngine.ensureContext();
-      audioEngine.setMuted(false);
 
-      if (!canvasRef?.current) {
-        setIsExporting(false);
+    const cleanupRecording = () => {
+      if (exportIntervalRef.current) {
+        clearInterval(exportIntervalRef.current);
+        exportIntervalRef.current = null;
+      }
+      if (exportStreamRef.current) {
+        exportStreamRef.current.getTracks().forEach((t) => t.stop());
+        exportStreamRef.current = null;
+      }
+      recorderRef.current = null;
+      if (prevMutedRef.current !== null) {
+        audioEngine.setMuted(prevMutedRef.current);
+        prevMutedRef.current = null;
+      }
+      setIsExporting(false);
+    };
+
+    try {
+      setExportStatus(null);
+      const canvas = canvasRef?.current;
+      if (!canvas) {
+        setExportStatus({ type: 'error', message: 'Stage canvas is not ready yet. Please try again.' });
         return;
       }
 
-      const canvas = canvasRef.current;
-      const stream = canvas.captureStream(60);
+      if (typeof MediaRecorder === 'undefined') {
+        setExportStatus({
+          type: 'error',
+          message: 'In-browser MediaRecorder is unsupported here. Use ⬇ MP4 or npm run export.',
+        });
+        return;
+      }
 
-      // Connect Web Audio track to stream
+      const captureStreamFn = canvas.captureStream || canvas.mozCaptureStream;
+      if (typeof captureStreamFn !== 'function') {
+        setExportStatus({
+          type: 'error',
+          message: 'Canvas captureStream is unavailable in this browser. Use ⬇ MP4 or npm run export.',
+        });
+        return;
+      }
+
+      const activeTimeline = typeof getActiveTimeline === 'function' ? getActiveTimeline() : timeline;
+      if (!activeTimeline) {
+        setExportStatus({
+          type: 'error',
+          message: 'Timeline is still initializing. Wait a moment and retry export.',
+        });
+        return;
+      }
+
+      setIsExporting(true);
+      setExportProgress(0);
+      prevMutedRef.current = audioEngine.isMuted;
+      audioEngine.ensureContext();
+      audioEngine.setMuted(false);
+
+      const stream = captureStreamFn.call(canvas, 60);
+      exportStreamRef.current = stream;
+
       const audioDest = audioEngine.getMediaStreamDestination();
       if (audioDest && audioDest.stream) {
         audioDest.stream.getAudioTracks().forEach((track) => stream.addTrack(track));
       }
 
-      const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
-        ? 'video/webm;codecs=vp9'
-        : 'video/webm';
+      const selectedMime = selectRecorderMimeType((type) =>
+        typeof MediaRecorder.isTypeSupported === 'function' ? MediaRecorder.isTypeSupported(type) : false
+      );
 
-      const recorder = new MediaRecorder(stream, {
-        mimeType,
-        videoBitsPerSecond: 16000000,
-      });
+      let recorder;
+      try {
+        const options = selectedMime
+          ? { mimeType: selectedMime, videoBitsPerSecond: 16000000 }
+          : { videoBitsPerSecond: 16000000 };
+        recorder = new MediaRecorder(stream, options);
+      } catch {
+        recorder = selectedMime ? new MediaRecorder(stream, { mimeType: selectedMime }) : new MediaRecorder(stream);
+      }
+      recorderRef.current = recorder;
 
       const chunks = [];
+      let failed = false;
+
       recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) chunks.push(e.data);
+        if (e.data && e.data.size > 0) chunks.push(e.data);
+      };
+
+      recorder.onerror = (event) => {
+        failed = true;
+        const reason = event?.error?.message || 'MediaRecorder encountered an encoding failure.';
+        cleanupRecording();
+        setExportStatus({ type: 'error', message: `Export failed: ${reason}` });
       };
 
       recorder.onstop = () => {
-        stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(chunks, { type: 'video/webm' });
+        const actualMime = recorder.mimeType || selectedMime || 'video/webm';
+        cleanupRecording();
+        if (failed) return;
+
+        if (chunks.length === 0) {
+          setExportStatus({
+            type: 'error',
+            message: 'No video frames were captured. Try playing the reel or use ⬇ MP4.',
+          });
+          return;
+        }
+
+        const blob = new Blob(chunks, { type: actualMime });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        const sanitizedName = (nameLines.join('-') || 'showreel').toLowerCase();
-        a.download = `${sanitizedName}-motion-showreel-${totalDuration}s.webm`;
+        const sanitizedName = (nameLines.join('-') || 'showreel').toLowerCase().replace(/[^a-z0-9-]+/g, '-');
+        const ext = getExportExtension(actualMime);
+        a.download = `${sanitizedName}-motion-showreel-${totalDuration}s.${ext}`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-        setIsExporting(false);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+        setExportStatus({
+          type: 'success',
+          message: `Downloaded ${ext.toUpperCase()} (WebGL + Audio). For full 2D+3D capture, use ⬇ MP4 or npm run export.`,
+        });
       };
 
-      recorder.start();
+      setExportStatus({
+        type: 'info',
+        message: 'Recording WebGL canvas + Web Audio. Keep this tab active until completion...',
+      });
+
+      recorder.start(250);
       onRestart();
 
-      const interval = setInterval(() => {
-        if (!timeline) return;
-        const progress = Math.min(100, Math.floor((timeline.time() / totalDuration) * 100));
-        setExportProgress(progress);
-        if (timeline.time() >= totalDuration || !timeline.isActive()) {
-          clearInterval(interval);
+      const startedAt = Date.now();
+      exportIntervalRef.current = setInterval(() => {
+        const currentTl = typeof getActiveTimeline === 'function' ? getActiveTimeline() : timeline;
+        if (!currentTl) {
+          if (recorder.state === 'recording') {
+            recorder.stop();
+          } else {
+            cleanupRecording();
+          }
+          return;
+        }
+
+        setExportProgress(computeExportProgress(currentTl));
+        const elapsedMs = Date.now() - startedAt;
+        if (isTimelineExportComplete(currentTl, elapsedMs)) {
+          if (exportIntervalRef.current) {
+            clearInterval(exportIntervalRef.current);
+            exportIntervalRef.current = null;
+          }
           if (recorder.state === 'recording') {
             recorder.stop();
           }
         }
-      }, 200);
+      }, 100);
     } catch (err) {
       console.warn('Export error or cancelled:', err);
-      setIsExporting(false);
+      cleanupRecording();
+      setExportStatus({
+        type: 'error',
+        message: err?.message ? `Export failed: ${err.message}` : 'Video export failed in this browser.',
+      });
     }
   };
 
@@ -413,7 +548,7 @@ export default function StudioDock({
 
             {/* Direct Lossless MP4 Download */}
             <a
-              href="/teja-priyan-9-16-10s.mp4"
+              href="./teja-priyan-9-16-10s.mp4"
               download="teja-priyan-showreel-10s.mp4"
               className="dock-btn mp4-link-btn"
               title="Direct Download lossless H.264 4K/1080p MP4 with synced audio"
@@ -429,6 +564,23 @@ export default function StudioDock({
               ✦ CUSTOMIZE
             </button>
           </div>
+
+          {exportStatus && (
+            <div
+              className={`dock-export-status ${exportStatus.type}`}
+              role={exportStatus.type === 'error' ? 'alert' : 'status'}
+            >
+              <span>{exportStatus.message}</span>
+              <button
+                type="button"
+                className="dock-status-close"
+                onClick={() => setExportStatus(null)}
+                aria-label="Dismiss export status"
+              >
+                ✕
+              </button>
+            </div>
+          )}
         </div>
       )}
 

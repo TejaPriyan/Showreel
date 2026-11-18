@@ -4,3 +4,7 @@ out/
 .DS_Store
 .vite/
 *.log
+.env
+.env.*
+!.env.example
+coverage/

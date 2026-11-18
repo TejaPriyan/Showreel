@@ -21,7 +21,51 @@ import {
   TOTAL_DURATION,
 } from './config.js';
 import { audioEngine } from './utils/audioEngine.js';
+import { parseShowreelParams } from './utils/urlParams.js';
 import './neonPulse.css';
+
+function resetShowreelStage(showreel) {
+  if (!showreel) return;
+  showreel.camera?.position?.set(0, 0, 4.4);
+  showreel.setFov?.(48);
+  showreel.cameraRoll = 0;
+  showreel.waveAmp = 0;
+  showreel.ribbonAmp = 0;
+  showreel.coreScale = 0.001;
+  showreel.setCollapse?.(0);
+  if (showreel.core) showreel.core.material.opacity = 0;
+  if (showreel.flare) showreel.flare.material.opacity = 0;
+  if (showreel.waveMatrix) showreel.waveMatrix.material.opacity = 0;
+  if (showreel.sineRibbon) showreel.sineRibbon.material.opacity = 0;
+  if (showreel.grid) showreel.grid.material.opacity = 0;
+  if (showreel.embers) showreel.embers.material.opacity = 0;
+  if (showreel.particles) {
+    showreel.particles.material.opacity = 0;
+    showreel.particles.scale.setScalar(0.01);
+  }
+  if (showreel.ripples) {
+    showreel.ripples.forEach((r) => { r.material.opacity = 0; });
+  }
+  if (showreel.structures) {
+    showreel.structures.forEach((s) => {
+      s.scale.setScalar(0.001);
+      if (s.userData?.edgeMat) s.userData.edgeMat.opacity = 0;
+    });
+  }
+  if (showreel.tunnelFrames) {
+    showreel.tunnelFrames.forEach((f) => {
+      f.scale.setScalar(0.001);
+      f.material.opacity = 0;
+    });
+  }
+  if (showreel.cards) {
+    showreel.cards.forEach((c) => {
+      c.scale.setScalar(0.001);
+      c.material.opacity = 0;
+      if (c.userData?.edgeMat) c.userData.edgeMat.opacity = 0;
+    });
+  }
+}
 
 export default function App() {
   const stageRef = useRef(null);
@@ -43,18 +87,14 @@ export default function App() {
   const roRef = useRef(null);
 
   // Studio states (initialized from URL params if present)
-  const queryParams = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '');
-  const urlDuration = Number(queryParams.get('duration'));
-  const urlSpeed = Number(queryParams.get('speed'));
-  const urlAspect = queryParams.get('aspect');
-  const urlTemplate = queryParams.get('template');
-  const hideDock = queryParams.get('dock') === 'hide';
+  const initialParams = parseShowreelParams(typeof window !== 'undefined' ? window.location.search : '');
+  const hideDock = initialParams.hideDock;
 
-  const [activeTemplate, setActiveTemplate] = useState(TEMPLATES[urlTemplate] ? urlTemplate : 'claude');
-  const [totalDuration, setTotalDuration] = useState([10, 15, 20, 30].includes(urlDuration) ? urlDuration : TOTAL_DURATION);
-  const [currentAspect, setCurrentAspect] = useState(ASPECT_RATIOS[urlAspect] ? urlAspect : DEFAULT_ASPECT);
+  const [activeTemplate, setActiveTemplate] = useState(initialParams.activeTemplate);
+  const [totalDuration, setTotalDuration] = useState(initialParams.totalDuration);
+  const [currentAspect, setCurrentAspect] = useState(initialParams.currentAspect);
   const [currentTheme, setCurrentTheme] = useState(COLORS);
-  const [speed, setSpeed] = useState(urlSpeed > 0 ? urlSpeed : 1);
+  const [speed, setSpeed] = useState(initialParams.speed);
   const [currentTime, setCurrentTime] = useState(0);
   const [isPlaying, setIsPlaying] = useState(true);
   const [isAudioMuted, setIsAudioMuted] = useState(true);
@@ -70,7 +110,17 @@ export default function App() {
   // Modal & section states
   const [isTemplatesModalOpen, setIsTemplatesModalOpen] = useState(false);
   const [isCustomizerOpen, setIsCustomizerOpen] = useState(false);
-  const [activeSection, setActiveSection] = useState('claude'); // 'claude' | 'neon'
+  const [activeSection, setActiveSection] = useState(initialParams.activeSection); // 'claude' | 'neon'
+
+  const activeSectionRef = useRef(activeSection);
+  activeSectionRef.current = activeSection;
+  const speedRef = useRef(speed);
+  speedRef.current = speed;
+
+  const getActiveTimeline = useCallback(
+    () => (activeSectionRef.current === 'neon' ? neonTimelineRef.current : timelineRef.current),
+    []
+  );
 
   const isWide = ASPECT_RATIOS[currentAspect]?.value >= 1;
   const wordmarkLines = isWide ? [nameLines.join(' ')] : nameLines;
@@ -87,15 +137,24 @@ export default function App() {
 
   // Build the complete motion design video edit timeline
   const setupTimeline = useCallback(() => {
-    if (!showreelRef.current) return;
+    if (activeSectionRef.current !== 'claude' || !showreelRef.current || !chaptersRef.current) return;
     const showreel = showreelRef.current;
+    const chapters = chaptersRef.current;
+    if (
+      !chapters.orbital ||
+      !chapters.slam ||
+      !chapters.easing ||
+      !chapters.geometry ||
+      !chapters.marquee ||
+      !chapters.split ||
+      !chapters.outro
+    ) {
+      return;
+    }
 
     if (timelineRef.current) {
       timelineRef.current.kill();
     }
-
-    const glyphs = glyphRefs.current;
-    const chapters = chaptersRef.current;
 
     // Reset initial visual states
     if (curtainRef.current) gsap.set(curtainRef.current, { opacity: 0 });
@@ -103,36 +162,20 @@ export default function App() {
     if (strobeRef.current) gsap.set(strobeRef.current, { opacity: 0 });
     if (beamRef.current) gsap.set(beamRef.current, { opacity: 0, scaleX: 0.01 });
 
-    if (chapters) {
-      if (chapters.orbital) gsap.set(chapters.orbital, { opacity: 0, scale: 0.85 });
-      if (chapters.slam) gsap.set(chapters.slam, { opacity: 0, scale: 1.15 });
-      if (chapters.easing) gsap.set(chapters.easing, { opacity: 0, y: 30 });
-      if (chapters.geometry) gsap.set(chapters.geometry, { opacity: 0, scale: 0.85 });
-      if (chapters.marquee) gsap.set(chapters.marquee, { opacity: 0 });
-      if (chapters.split) gsap.set(chapters.split, { opacity: 0, scale: 0.92 });
-      if (chapters.outro) gsap.set(chapters.outro, { opacity: 0, scale: 1.1 });
-    }
+    gsap.set(chapters.orbital, { opacity: 0, scale: 0.85 });
+    gsap.set(chapters.slam, { opacity: 0, scale: 1.15 });
+    gsap.set(chapters.easing, { opacity: 0, y: 30 });
+    gsap.set(chapters.geometry, { opacity: 0, scale: 0.85 });
+    gsap.set(chapters.marquee, { opacity: 0 });
+    gsap.set(chapters.split, { opacity: 0, scale: 0.92 });
+    gsap.set(chapters.outro, { opacity: 0, scale: 1.1 });
 
     if (wordmarkRef.current) gsap.set(wordmarkRef.current, { opacity: 0 });
     if (subtextRef.current) gsap.set(subtextRef.current, { opacity: 0 });
 
-    showreel.cameraRoll = 0;
-    showreel.waveAmp = 0;
-    showreel.ribbonAmp = 0;
-    showreel.coreScale = 0.001;
-    if (showreel.core) showreel.core.material.opacity = 0;
-    if (showreel.flare) showreel.flare.material.opacity = 0;
-    if (showreel.waveMatrix) showreel.waveMatrix.material.opacity = 0;
-    if (showreel.sineRibbon) showreel.sineRibbon.material.opacity = 0;
-    if (showreel.rippleGroup) {
-      showreel.ripples.forEach((r) => { r.material.opacity = 0; });
-    }
-    if (showreel.structures) {
-      showreel.structures.forEach((s) => {
-        s.scale.setScalar(0.001);
-        s.userData.edgeMat.opacity = 0;
-      });
-    }
+    resetShowreelStage(showreel);
+    const collapseProxy = { t: 0 };
+    const fovProxy = { fov: 48 };
 
     const tl = gsap.timeline({
       defaults: { ease: 'power3.out' },
@@ -223,13 +266,50 @@ export default function App() {
       .to(showreel.structures[0].scale, { x: 1, y: 1, z: 1, duration: 1.2, ease: 'back.out(1.3)' }, 16.0)
       .to(showreel.structures[0].userData.edgeMat, { opacity: 0.9, duration: 0.8 }, 16.0)
 
-      // Dynamic Camera sweep and Dutch Angle Roll
+      // 3D Floor Grid, Tunnel Frames, Holographic Photo Cards & Particle Wordmark Convergence
+      .to(showreel.grid.material, { opacity: 0.22, duration: 0.9 }, 16.0)
+      .to(showreel.embers.material, { opacity: 0.55, duration: 0.8 }, 16.0)
+      .to(showreel.tunnelFrames.map((f) => f.scale), { x: 1, y: 1, z: 1, stagger: 0.04, duration: 0.9, ease: 'power3.out' }, 16.1)
+      .to(showreel.tunnelFrames.map((f) => f.material), { opacity: 0.28, stagger: 0.04, duration: 0.8 }, 16.1)
+      .to(showreel.cards.map((c) => c.scale), { x: 1, y: 1, z: 1, stagger: 0.1, duration: 0.8, ease: 'back.out(1.2)' }, 16.2)
+      .to(showreel.cards.map((c) => c.material), { opacity: 0.88, stagger: 0.1, duration: 0.6 }, 16.2)
+      .to(showreel.cards.map((c) => c.userData.edgeMat), { opacity: 0.65, stagger: 0.1, duration: 0.6 }, 16.2)
+      .to(showreel.particles.scale, { x: 1, y: 1, z: 1, duration: 0.8, ease: 'power3.out' }, 16.1)
+      .to(showreel.particles.material, { opacity: 0.72, duration: 0.8 }, 16.1)
+      .to(collapseProxy, {
+        t: 1,
+        duration: 2.4,
+        ease: 'power2.inOut',
+        onUpdate: () => showreel.setCollapse(collapseProxy.t),
+      }, 16.3)
+
+      // Dynamic Camera sweep, FOV warp, and Dutch Angle Roll
+      .to(fovProxy, {
+        fov: 56,
+        duration: 1.8,
+        ease: 'sine.inOut',
+        onUpdate: () => showreel.setFov(fovProxy.fov),
+      }, 16.2)
+      .to(fovProxy, {
+        fov: 48,
+        duration: 1.8,
+        ease: 'sine.inOut',
+        onUpdate: () => showreel.setFov(fovProxy.fov),
+      }, 18.4)
       .to(showreel.camera.position, { z: 1.8, y: -0.15, duration: 4.5, ease: 'power2.inOut' }, 16.0)
       .to(showreel, { cameraRoll: -0.065, duration: 2.2, ease: 'sine.inOut' }, 16.0)
       .to(showreel, { cameraRoll: 0, duration: 2.0, ease: 'sine.inOut' }, 18.5)
 
       // Calm 3D elements before Act 6
       .to(showreel.structures[0].scale, { x: 0.001, y: 0.001, z: 0.001, duration: 0.5 }, 20.6)
+      .to(showreel.cards.map((c) => c.scale), { x: 0.001, y: 0.001, z: 0.001, duration: 0.4 }, 20.5)
+      .to(showreel.cards.map((c) => c.material), { opacity: 0, duration: 0.4 }, 20.5)
+      .to(showreel.cards.map((c) => c.userData.edgeMat), { opacity: 0, duration: 0.4 }, 20.5)
+      .to(showreel.tunnelFrames.map((f) => f.material), { opacity: 0, duration: 0.4 }, 20.5)
+      .to(showreel.particles.material, { opacity: 0, duration: 0.4 }, 20.5)
+      .to(showreel.grid.material, { opacity: 0, duration: 0.4 }, 20.5)
+      .to(showreel.embers.material, { opacity: 0, duration: 0.4 }, 20.5)
+      .to(showreel.ripples.map((r) => r.material), { opacity: 0, duration: 0.4 }, 20.5)
       .to(showreel.waveMatrix.material, { opacity: 0.15, duration: 0.6 }, 20.6)
       .to(showreel.sineRibbon.material, { opacity: 0, duration: 0.5 }, 20.6)
 
@@ -268,19 +348,22 @@ export default function App() {
 
       .to(curtainRef.current, { opacity: 1, duration: 0.6, ease: 'power2.in' }, 29.4);
 
-    // Apply speed scale & duration scaling
+    // Apply speed scale & duration scaling without resetting speed changes elsewhere
     const durationRatio = 30 / totalDuration;
-    tl.timeScale(speed * durationRatio);
+    tl.timeScale(speedRef.current * durationRatio);
     timelineRef.current = tl;
     window.__timeline = tl;
     window.__showreel = showreel;
-  }, [speed, totalDuration]);
+    setCurrentTime(0);
+    tl.play(0);
+  }, [totalDuration]);
 
   // Boot showreel after fonts are ready
   useEffect(() => {
     let active = true;
+    const fontsReady = document.fonts?.ready || Promise.resolve();
 
-    document.fonts.ready.then(() => {
+    fontsReady.then(() => {
       if (!active || !canvasRef.current || !stageRef.current) return;
 
       const tier = getPerfTier();
@@ -296,29 +379,48 @@ export default function App() {
       showreel.mount();
       showreelRef.current = showreel;
 
-      const ro = new ResizeObserver(() => showreel.resize());
-      ro.observe(stageRef.current);
-      roRef.current = ro;
+      if (typeof ResizeObserver !== 'undefined') {
+        const ro = new ResizeObserver(() => showreel.resize());
+        ro.observe(stageRef.current);
+        roRef.current = ro;
+      }
 
-      setupTimeline();
+      if (activeSectionRef.current === 'neon') {
+        setupNeonTimeline();
+      } else {
+        setupTimeline();
+      }
     });
 
     return () => {
       active = false;
       if (roRef.current) roRef.current.disconnect();
       if (timelineRef.current) timelineRef.current.kill();
+      if (neonTimelineRef.current) neonTimelineRef.current.kill();
       if (showreelRef.current) showreelRef.current.dispose();
       audioEngine.dispose();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Re-link timeline whenever wordmark, duration, speed or template changes
+  // Re-link active timeline whenever reel section, wordmark, duration, or template changes
   useEffect(() => {
-    if (showreelRef.current) {
+    if (!showreelRef.current) return;
+    if (activeSection === 'neon') {
+      setupNeonTimeline();
+    } else {
       setupTimeline();
     }
-  }, [nameLines, subtext, totalDuration, activeTemplate, setupTimeline]);
+  }, [activeSection, nameLines, subtext, totalDuration, activeTemplate, setupTimeline, setupNeonTimeline]);
+
+  // Decoupled playback speed effect so changing speed preserves current playhead position
+  useEffect(() => {
+    speedRef.current = speed;
+    const tl = activeSection === 'neon' ? neonTimelineRef.current : timelineRef.current;
+    if (tl) {
+      tl.timeScale(speed * (30 / totalDuration));
+    }
+  }, [speed, totalDuration, activeSection]);
 
   // Dock & Header Control Handlers (universal for both reels)
   const handleTogglePlay = () => {
@@ -375,9 +477,6 @@ export default function App() {
 
   const handleDurationChange = (newDuration) => {
     setTotalDuration(newDuration);
-    setTimeout(() => {
-      handleRestart();
-    }, 50);
   };
 
   const handleAspectChange = (aspectKey) => {
@@ -418,9 +517,9 @@ export default function App() {
     if (showreelRef.current) {
       showreelRef.current.setTemplate(templateId);
     }
-    setTimeout(() => {
+    if (templateId === activeTemplate || activeSectionRef.current === 'neon') {
       handleRestart();
-    }, 60);
+    }
   };
 
   const handlePhotoChange = (newPhoto) => {
@@ -435,22 +534,25 @@ export default function App() {
     if (newRole) setRole(newRole);
     if (newHandle) setHandle(newHandle);
     if (newTags) setTags(newTags);
-    if (newPhoto) handlePhotoChange(newPhoto);
+    if (newPhoto && newPhoto !== photo) handlePhotoChange(newPhoto);
 
     if (showreelRef.current) {
       showreelRef.current.updateWordmark(lines);
     }
 
-    setTimeout(() => {
+    if (lines.join('\n') === nameLines.join('\n')) {
       handleRestart();
-    }, 60);
+    }
   };
 
   // --- Neon Pulse Timeline Setup (Full 3D WebGL + Sound + GSAP) ---
   const setupNeonTimeline = useCallback(() => {
-    if (!neonRef.current) return;
+    if (activeSectionRef.current !== 'neon' || !showreelRef.current || !neonRef.current) return;
     const np = neonRef.current;
     const showreel = showreelRef.current;
+    if (!np.boot || !np.glitch || !np.radar || !np.grid || !np.burst || !np.feed || !np.holo) {
+      return;
+    }
 
     if (neonTimelineRef.current) {
       neonTimelineRef.current.kill();
@@ -474,24 +576,7 @@ export default function App() {
     if (replayRef.current) gsap.set(replayRef.current, { opacity: 0, pointerEvents: 'none' });
 
     // Reset 3D elements
-    if (showreel) {
-      showreel.cameraRoll = 0;
-      showreel.waveAmp = 0;
-      showreel.ribbonAmp = 0;
-      showreel.coreScale = 0.001;
-      if (showreel.core) showreel.core.material.opacity = 0;
-      if (showreel.waveMatrix) showreel.waveMatrix.material.opacity = 0;
-      if (showreel.sineRibbon) showreel.sineRibbon.material.opacity = 0;
-      if (showreel.ripples) {
-        showreel.ripples.forEach((r) => { r.material.opacity = 0; });
-      }
-      if (showreel.structures) {
-        showreel.structures.forEach((s) => {
-          s.scale.setScalar(0.001);
-          s.userData.edgeMat.opacity = 0;
-        });
-      }
-    }
+    resetShowreelStage(showreel);
 
     const ntl = gsap.timeline({
       defaults: { ease: 'power3.out' },
@@ -588,20 +673,29 @@ export default function App() {
     window.__showreel = showreel;
 
     const durationRatio = 30 / totalDuration;
-    ntl.timeScale(speed * durationRatio);
+    ntl.timeScale(speedRef.current * durationRatio);
+    setCurrentTime(0);
     ntl.play(0);
-  }, [totalDuration, speed]);
+  }, [totalDuration]);
 
   const handleSwitchSection = useCallback((section) => {
-    setActiveSection(section);
+    if (section === activeSectionRef.current) {
+      const tl = section === 'neon' ? neonTimelineRef.current : timelineRef.current;
+      if (tl) {
+        if (replayRef.current) {
+          gsap.to(replayRef.current, { opacity: 0, duration: 0.25, pointerEvents: 'none' });
+        }
+        tl.restart();
+        setIsPlaying(true);
+      }
+      return;
+    }
     if (timelineRef.current) { timelineRef.current.kill(); timelineRef.current = null; }
     if (neonTimelineRef.current) { neonTimelineRef.current.kill(); neonTimelineRef.current = null; }
     if (replayRef.current) gsap.set(replayRef.current, { opacity: 0, pointerEvents: 'none' });
-    setTimeout(() => {
-      if (section === 'neon') setupNeonTimeline();
-      else setupTimeline();
-    }, 100);
-  }, [setupTimeline, setupNeonTimeline]);
+    setCurrentTime(0);
+    setActiveSection(section);
+  }, []);
 
   return (
     <div className="app-container">
@@ -732,6 +826,7 @@ export default function App() {
       {!hideDock && (
         <StudioDock
           timeline={activeSection === 'neon' ? neonTimelineRef.current : timelineRef.current}
+          getActiveTimeline={getActiveTimeline}
           currentTime={currentTime}
           totalDuration={totalDuration}
           isPlaying={isPlaying}

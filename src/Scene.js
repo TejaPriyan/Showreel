@@ -4,7 +4,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { RGBShiftShader } from 'three/examples/jsm/shaders/RGBShiftShader.js';
-import { getParticleTexture } from './utils/particleTexture.js';
+import { getParticleTexture, disposeParticleTexture } from './utils/particleTexture.js';
 import { sampleWordmarkPoints } from './utils/textPoints.js';
 import { createHudTexture } from './utils/hudTexture.js';
 import { COLORS, NAME_LINES, PERF } from './config.js';
@@ -27,6 +27,9 @@ export class Showreel {
     this.ribbonAmp = 0;   // 0..1 — 3D floating oscilloscope wave amplitude
     this.lookTarget = new THREE.Vector3(0, 0, 0);
     this._raf = null;
+    this._disposed = false;
+    this._photoTexture = null;
+    this._photoRequestId = 0;
 
     // Smooth subtle mouse parallax
     this.mouse = { x: 0, y: 0, targetX: 0, targetY: 0 };
@@ -193,6 +196,7 @@ export class Showreel {
       const size = 1.9 + i * 0.12;
       const geo = new THREE.PlaneGeometry(size, size);
       const edges = new THREE.EdgesGeometry(geo);
+      geo.dispose();
       const mat = new THREE.LineBasicMaterial({
         color: colorA.clone().lerp(colorB, i / count),
         transparent: true,
@@ -237,7 +241,7 @@ export class Showreel {
         new THREE.LineBasicMaterial({ color: this.theme.accentSoft, transparent: true, opacity: 0 })
       );
       panel.add(edge);
-      panel.userData.edgeMat = edge.material;
+      panel.userData = { edgeMat: edge.material, isHudTexture: true, hasPhoto: false };
       panel.position.set(cfg.x, cfg.y, cfg.z);
       panel.rotation.set(0, cfg.rotY, 0);
       panel.scale.setScalar(0.001);
@@ -430,7 +434,7 @@ export class Showreel {
     const textWorldW = 3.55;
     const textWorldH = 3.55 * (760 / 1200);
 
-    for (let i = 0; i < textCount; i++) {
+    for (let i = 0; i < count; i++) {
       if (i < textCount) {
         const nx = textPts[i * 2];
         const ny = textPts[i * 2 + 1];
@@ -611,10 +615,44 @@ export class Showreel {
     if (this.grid) this.grid.material.color.setHex(theme.accent);
 
     this.cards.forEach((panel, i) => {
-      panel.material.map = createHudTexture(i, theme.cssAccent || '#6c7bff');
-      panel.material.needsUpdate = true;
       if (panel.userData.edgeMat) panel.userData.edgeMat.color.setHex(theme.accentSoft);
+      // Preserve uploaded/active user photo textures on cards 0 and 2
+      if (panel.userData.hasPhoto) return;
+      if (panel.material.map && panel.material.map !== this._photoTexture) {
+        panel.material.map.dispose();
+      }
+      panel.material.map = createHudTexture(i, theme.cssAccent || '#6c7bff');
+      panel.userData.isHudTexture = true;
+      panel.material.needsUpdate = true;
     });
+
+    if (this.waveMatrix?.geometry?.attributes?.color) {
+      const cols = 48;
+      const rows = 48;
+      const waveColors = this.waveMatrix.geometry.attributes.color;
+      for (let i = 0; i < cols; i++) {
+        for (let j = 0; j < rows; j++) {
+          const idx = i * rows + j;
+          const u = i / (cols - 1);
+          const v = j / (rows - 1);
+          const c = colorA.clone().lerp(colorB, (u + v) * 0.5);
+          waveColors.setXYZ(idx, c.r, c.g, c.b);
+        }
+      }
+      waveColors.needsUpdate = true;
+    }
+
+    if (this.sineRibbon?.geometry?.attributes?.color) {
+      const white = new THREE.Color(0xffffff);
+      const ribbonColors = this.sineRibbon.geometry.attributes.color;
+      const pointsCount = ribbonColors.count;
+      for (let i = 0; i < pointsCount; i++) {
+        const u = i / Math.max(1, pointsCount - 1);
+        const c = white.clone().lerp(colorA, Math.sin(u * Math.PI));
+        ribbonColors.setXYZ(i, c.r, c.g, c.b);
+      }
+      ribbonColors.needsUpdate = true;
+    }
 
     if (this.flare) this.flare.material.color.setHex(theme.accentSoft);
     if (this.ripples) {
@@ -659,25 +697,40 @@ export class Showreel {
   }
 
   updatePhoto(photoUrl) {
-    if (!photoUrl) return;
+    if (!photoUrl || this._disposed) return;
     this.photo = photoUrl;
+    const reqId = ++this._photoRequestId;
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
+      if (this._disposed || reqId !== this._photoRequestId) return;
       const texture = new THREE.Texture(img);
       texture.colorSpace = THREE.SRGBColorSpace;
       texture.needsUpdate = true;
+
+      const prevPhotoTex = this._photoTexture;
+      this._photoTexture = texture;
+
       if (this.cards && this.cards.length >= 2) {
-        if (this.cards[0]) {
-          this.cards[0].material.map = texture;
-          this.cards[0].material.needsUpdate = true;
-        }
-        if (this.cards[2]) {
-          this.cards[2].material.map = texture;
-          this.cards[2].material.needsUpdate = true;
-        }
+        [0, 2].forEach((idx) => {
+          const panel = this.cards[idx];
+          if (!panel) return;
+          const prevMap = panel.material.map;
+          if (prevMap && prevMap !== prevPhotoTex && prevMap !== texture) {
+            prevMap.dispose();
+          }
+          panel.material.map = texture;
+          panel.userData.hasPhoto = true;
+          panel.userData.isHudTexture = false;
+          panel.material.needsUpdate = true;
+        });
+      }
+
+      if (prevPhotoTex && prevPhotoTex !== texture) {
+        prevPhotoTex.dispose();
       }
     };
+    img.onerror = () => {};
     img.src = photoUrl;
   }
 
@@ -813,8 +866,63 @@ export class Showreel {
   }
 
   dispose() {
-    if (this._raf) cancelAnimationFrame(this._raf);
+    if (this._disposed) return;
+    this._disposed = true;
+    this._photoRequestId += 1;
+
+    if (this._raf) {
+      cancelAnimationFrame(this._raf);
+      this._raf = null;
+    }
     window.removeEventListener('mousemove', this._onMouseMove);
+
+    const sharedParticleTex = getParticleTexture();
+    const texProps = [
+      'map', 'alphaMap', 'aoMap', 'bumpMap', 'displacementMap',
+      'emissiveMap', 'envMap', 'lightMap', 'metalnessMap',
+      'normalMap', 'roughnessMap', 'specularMap',
+    ];
+    const disposedTextures = new Set();
+
+    const disposeMaterial = (mat) => {
+      if (!mat) return;
+      for (const prop of texProps) {
+        const tex = mat[prop];
+        if (tex && tex !== sharedParticleTex && !disposedTextures.has(tex)) {
+          disposedTextures.add(tex);
+          tex.dispose();
+        }
+      }
+      mat.dispose();
+    };
+
+    if (this.scene) {
+      this.scene.traverse((obj) => {
+        if (obj.geometry) obj.geometry.dispose();
+        if (Array.isArray(obj.material)) {
+          obj.material.forEach(disposeMaterial);
+        } else if (obj.material) {
+          disposeMaterial(obj.material);
+        }
+      });
+      this.scene.clear();
+    }
+
+    if (this._photoTexture && !disposedTextures.has(this._photoTexture)) {
+      this._photoTexture.dispose();
+    }
+    this._photoTexture = null;
+
+    disposeParticleTexture();
+
+    if (this.composer) {
+      if (Array.isArray(this.composer.passes)) {
+        this.composer.passes.forEach((pass) => pass?.dispose?.());
+      }
+      this.composer.dispose?.();
+      this.composer = null;
+    }
+
     this.renderer.dispose();
   }
 }
