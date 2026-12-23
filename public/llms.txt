@@ -1,0 +1,15 @@
+# Showreel
+
+> Interactive motion design platform by Teja Priyan featuring dual live showreels, procedural Web Audio sound synthesis, and 60 FPS video export directly in the browser.
+
+## Live URLs
+- [Showreel Interactive Studio](https://tejapriyan.github.io/Showreel/)
+- [Source Code (GitHub)](https://github.com/TejaPriyan/Showreel)
+
+## Highlights
+- Real-time HTML5 Canvas motion design timelines with dual showreel sequences
+- Synthesized procedural Web Audio soundtrack reactive to timeline cues
+- Client-side 60 FPS recording and export
+
+## Author
+- Teja Priyan — [GitHub](https://github.com/TejaPriyan)
